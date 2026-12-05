@@ -1194,7 +1194,25 @@ runs:
           fi
         fi
         
-        patch -p1 --forward < "$SUSFS_FOLDER/kernel_patches/50_add_susfs_in_${{ env.SUSFS_KERNEL_BRANCH }}.patch"
+        # NX809J android16/6.12: SuSFS 2.4.0's 50_add_susfs expects <linux/dma-buf.h> in fs/exec.c
+        # (present on newer GKI sublevels, absent on 6.12.38) so hunk #1 context misses. Add it,
+        # mirroring the fs/proc/base.c shim above.
+        if ! grep -qxF '#include <linux/dma-buf.h>' ./fs/exec.c; then
+          sed -i '/#include <linux\/ksm.h>/a #include <linux\/dma-buf.h>' ./fs/exec.c
+          echo "exec.c: added missing <linux/dma-buf.h> for SuSFS context"
+        fi
+        
+        patch -p1 --forward < "$SUSFS_FOLDER/kernel_patches/50_add_susfs_in_${{ env.SUSFS_KERNEL_BRANCH }}.patch" || echo "::warning::50_add_susfs produced rejects; repairing with fix_50"
+        
+        # NX809J android16/6.12: SuSFS 2.4.0's fs/proc/task_mmu.c hunks drift on 6.12.38; WildKernels
+        # ships fix_50_add_susfs for exactly this. Apply it, then fail on any UNRESOLVED fs/ reject.
+        if [ -f "$KERNEL_PATCHES_FOLDER/next/susfs_fix_patches/$susfs_version/fix_50_add_susfs_in_${{ env.SUSFS_KERNEL_BRANCH }}.patch" ]; then
+          patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/next/susfs_fix_patches/$susfs_version/fix_50_add_susfs_in_${{ env.SUSFS_KERNEL_BRANCH }}.patch" || true
+        fi
+        if find ./fs -name '*.rej' | grep -q .; then
+          echo "::error::unresolved SuSFS rejects remain in fs/:"; find ./fs -name '*.rej'
+          exit 1
+        fi
         
         # SUSFS's OPEN_REDIRECT code unconditionally calls VMA_PAD_START(), which
         # only exists on GKI branches that carry Google's page-size-migration
