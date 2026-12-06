@@ -1325,10 +1325,28 @@ runs:
         case "$OP_BRANCH" in
           wild/sm8850|wild/sm8845)
             echo "Applying BBG efisp abl whitelist patch"
-            patch -p1 < "$KERNEL_PATCHES_FOLDER/common/bbg/0001-Enable-abl-and-efisp-flashing-for-efisp-exploit-devices.patch"
+            # NX809J: vc-teahouse/Baseband-guard@main drifted (added #include "blk.h" after blkdev_helper.h),
+            # so hunk #1 of the efisp patch -- which inserts #include <linux/kstrtox.h> -- now rejects, while
+            # hunks #2/#3 still apply and introduce kstrtobool(). Apply tolerantly, then ensure the kstrtox.h
+            # include is present (idempotent) so the build still resolves kstrtobool(), and drop the superseded
+            # hunk-1 reject. The efisp carve-out is a runtime no-op here (gated on oplusboot.secure_user_mode=0,
+            # never set in our cmdline); we keep the patch only to match the proven 2.3.0 daily kernel.
+            patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/bbg/0001-Enable-abl-and-efisp-flashing-for-efisp-exploit-devices.patch" || true
+            BBGH=Baseband-guard/blkdev_helper.c
+            if grep -q 'kstrtobool' "$BBGH" && ! grep -q '#include <linux/kstrtox.h>' "$BBGH"; then
+              if grep -q '#include "blk.h"' "$BBGH"; then
+                sed -i '/#include "blk.h"/a #include <linux\/kstrtox.h>' "$BBGH"
+              else
+                sed -i '/#include "blkdev_helper.h"/a #include <linux\/kstrtox.h>' "$BBGH"
+              fi
+              echo "blkdev_helper.c: re-added #include <linux/kstrtox.h> for kstrtobool (efisp hunk#1 drift)"
+            fi
+            grep -q 'oplusboot_secure_user_mode' "$BBGH" || { echo "::error::BBG efisp patch hunks #2/#3 did not apply to blkdev_helper.c"; exit 1; }
+            grep -q '#include <linux/kstrtox.h>' "$BBGH" || { echo "::error::blkdev_helper.c still missing <linux/kstrtox.h> after repair"; exit 1; }
+            rm -f "$BBGH.rej" Baseband-guard/baseband_guard.h.rej
           ;;
         esac
-        
+
         echo "✅ BBG LSM added"
         echo "::endgroup::"
 
@@ -2287,7 +2305,10 @@ runs:
         case "$OP_BRANCH" in
           wild/sm8850|wild/sm8845)
             echo "Applying BBG efisp abl whitelist control patch"
-            patch -p1 < "$KERNEL_PATCHES_FOLDER/common/bbg/0001-Enable-volume-input-to-enable-bbg-efisp-patch.patch"
+            # AnyKernel3-only (adds a flash-time VOL+/VOL- menu to anykernel.sh); affects solely the AK3 zip,
+            # not the Image/boot we repack for EDL. Tolerate drift in AnyKernel3 so it can never fail the job.
+            patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/bbg/0001-Enable-volume-input-to-enable-bbg-efisp-patch.patch" || echo "::warning::AK3 volume-input BBG patch did not apply cleanly (AK3 zip only; EDL boot unaffected)"
+            rm -f anykernel.sh.rej
           ;;
         esac
         
