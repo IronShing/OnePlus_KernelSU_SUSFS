@@ -1209,6 +1209,23 @@ runs:
         if [ -f "$KERNEL_PATCHES_FOLDER/next/susfs_fix_patches/$susfs_version/fix_50_add_susfs_in_${{ env.SUSFS_KERNEL_BRANCH }}.patch" ]; then
           patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/next/susfs_fix_patches/$susfs_version/fix_50_add_susfs_in_${{ env.SUSFS_KERNEL_BRANCH }}.patch" || true
         fi
+        # NX809J android16/6.12: 50_add_susfs's show_smap + show_smaps_rollup hunks are written for the
+        # NEWER GKI rollup (vma_data_pages() / smap_gather_stats(priv, vma, &mss)); our 6.12.38 kernel
+        # still has the OLDER form (vma_pages() / smap_gather_stats(vma, &mss, 0)), so exactly those 3
+        # hunks reject into fs/proc/task_mmu.c.rej. WildKernels' fix_50_add_susfs IS the drift-correct
+        # replacement for them and applied cleanly just above. Positively verify its SUS_MAP guards
+        # actually landed, then drop the now-superseded .rej so the genuine-reject gate below still
+        # protects every OTHER fs/ file. Fail loudly if fix_50 ever stops matching.
+        if [ -f ./fs/proc/task_mmu.c.rej ]; then
+          nmap=$(grep -c 'SUSFS_IS_INODE_SUS_MAP' ./fs/proc/task_mmu.c || true)
+          if grep -q 'bypass_orig_flow' ./fs/proc/task_mmu.c && [ "${nmap:-0}" -ge 5 ]; then
+            echo "task_mmu.c: fix_50 landed all SUS_MAP guards (SUSFS_IS_INODE_SUS_MAP x$nmap, bypass_orig_flow present); dropping superseded task_mmu.c.rej"
+            rm -f ./fs/proc/task_mmu.c.rej
+          else
+            echo "::error::fix_50 did not fully patch task_mmu.c (SUSFS_IS_INODE_SUS_MAP=$nmap, need >=5 + bypass_orig_flow) -- NOT dropping .rej"
+            exit 1
+          fi
+        fi
         if find ./fs -name '*.rej' | grep -q .; then
           echo "::error::unresolved SuSFS rejects remain in fs/:"; find ./fs -name '*.rej'
           exit 1
