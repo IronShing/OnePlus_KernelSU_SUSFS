@@ -1231,6 +1231,21 @@ runs:
           exit 1
         fi
         
+        # NX809J WebView fix (SuSFS 2.4.0 regression): the selinux-hide hook re-routes
+        # setprocattr through susfs_security_context_to_sid for every uid>=10000. For
+        # isolated_app renderers (appid 90000-99999: com.android.webview sandboxed_process,
+        # etc.) that resolver yields a null sid, so setcon() returns -EINVAL and every WebView
+        # renderer aborts (home app net.sahni.home, Circle-to-Search, in-app browsers). Carve
+        # isolated uids out of the hide path -> they use the REAL selinux_setprocattr; selinux
+        # hide stays active for normal apps (appid 10000-19999). BBG + all SuSFS features kept.
+        if grep -qE '^[[:space:]]*current_uid\(\)\.val >= 10000 &&$' security/selinux/hooks.c; then
+          sed -i -E 's|^([[:space:]]*)current_uid\(\)\.val >= 10000 &&$|\1current_uid().val >= 10000 \&\& (current_uid().val % 100000) < 90000 \&\&|' security/selinux/hooks.c
+          grep -q '(current_uid().val % 100000) < 90000' security/selinux/hooks.c || { echo "::error::NX809J isolated-uid setprocattr carve-out failed to apply"; exit 1; }
+          echo "NX809J: carved isolated_app uids (appid 90000-99999) out of SuSFS selinux-hide setprocattr -- WebView renderer fix"
+        else
+          echo "::error::NX809J WebView fix: 'current_uid().val >= 10000 &&' dispatch line not found in security/selinux/hooks.c (SuSFS layout changed?)"; exit 1
+        fi
+        
         # SUSFS's OPEN_REDIRECT code unconditionally calls VMA_PAD_START(), which
         # only exists on GKI branches that carry Google's page-size-migration
         # feature (added to each android version's kernel/common branch at a
